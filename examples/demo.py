@@ -2,6 +2,7 @@ from policy_sim import (
     HistoricalPolicy,
     PolicyInput,
     SimulationConfig,
+    compare_with_history,
     generate_context_warnings,
     generate_pseudo_indicators,
     run_monte_carlo,
@@ -19,9 +20,9 @@ def main() -> None:
 
     historical = [
         HistoricalPolicy(
-            name="Tax Reform 2012",
+            name="Sample episode (synthetic)",
             policy=PolicyInput(
-                name="Tax Reform 2012",
+                name="Sample episode (synthetic)",
                 tax_change=-0.015,
                 subsidy_change=0.0,
                 transfer_change=0.001,
@@ -42,6 +43,10 @@ def main() -> None:
     print("\nMEAL warnings")
     for warning in generate_context_warnings(proposed, historical):
         print("-", warning)
+
+    print("\nHistorical comparison")
+    for line in compare_with_history(proposed, result.summary, historical):
+        print("-", line)
 
     print("\nPseudo indicators")
     indicators = generate_pseudo_indicators(seed=7)

@@ -63,14 +63,15 @@ def run_monte_carlo(
             + config.fiscal_multiplier * net_fiscal
             + gdp_shock
         )
+        growth_gap = gdp_growth - config.baseline_gdp_growth
         inflation = (
             config.baseline_inflation
-            + config.inflation_sensitivity * gdp_growth
+            + config.inflation_sensitivity * growth_gap
             + inflation_shock
         )
         poverty_rate = (
             config.baseline_poverty_rate
-            + config.poverty_elasticity * gdp_growth
+            + config.poverty_elasticity * growth_gap
             + config.transfer_poverty_effect * policy.transfer_change
         )
 

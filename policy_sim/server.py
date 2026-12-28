@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import dataclasses
 import json
+import math
 import pathlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -8,141 +10,203 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from .indicators import generate_pseudo_indicators
-from .meal import generate_context_warnings
+from .meal import compare_with_history, generate_context_warnings
 from .models import HistoricalPolicy, PolicyInput, SimulationConfig
 from .simulate import run_monte_carlo
 
 
 WEB_DIR = pathlib.Path(__file__).resolve().parent / "web"
+STATIC_ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
+}
+
+DEFAULT_SIMULATIONS = 2_000
+MAX_SIMULATIONS = 100_000
+MAX_BODY_BYTES = 64 * 1024
+# Keeps every derived value finite, so responses stay valid JSON.
+MAX_ABS_VALUE = 1e6
+OUTCOME_METRICS = ("gdp_growth", "inflation", "poverty_rate")
+
+
+def _object(value: Any, field: str) -> Mapping[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be an object")
+    return value
+
+
+def _number(value: Any, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a number")
+    if not -MAX_ABS_VALUE <= value <= MAX_ABS_VALUE or math.isnan(value):
+        raise ValueError(
+            f"{field} must be finite and within +/-{MAX_ABS_VALUE:g}"
+        )
+    return float(value)
+
+
+def _integer(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field} must be an integer")
+    return value
+
+
+def _string(value: Any, field: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    return value
+
+
+def _parse_policy(value: Any, field: str, default_name: str) -> PolicyInput:
+    payload = _object(value, field)
+    changes = {
+        key: _number(payload.get(key, 0.0), f"{field}.{key}")
+        for key in ("tax_change", "subsidy_change", "transfer_change")
+    }
+    return PolicyInput(
+        name=_string(payload.get("name", default_name), f"{field}.name"),
+        metadata=_object(payload.get("metadata", {}), f"{field}.metadata"),
+        **changes,
+    )
+
+
+def _parse_config(value: Any) -> SimulationConfig:
+    payload = _object(value, "config")
+    config = SimulationConfig(
+        **{
+            item.name: _number(payload[item.name], f"config.{item.name}")
+            for item in dataclasses.fields(SimulationConfig)
+            if item.name in payload
+        }
+    )
+    if config.shock_std_gdp < 0 or config.shock_std_inflation < 0:
+        raise ValueError("config shock standard deviations must not be negative")
+    if not -1 <= config.shock_correlation <= 1:
+        raise ValueError("config.shock_correlation must be between -1 and 1")
+    return config
+
+
+def _parse_episode(value: Any, field: str) -> HistoricalPolicy:
+    payload = _object(value, field)
+    name = _string(payload.get("name", "Historical Policy"), f"{field}.name")
+    outcomes = _object(payload.get("outcomes", {}), f"{field}.outcomes")
+    unknown = sorted(set(outcomes) - set(OUTCOME_METRICS))
+    if unknown:
+        raise ValueError(
+            f"{field}.outcomes has unknown metrics: {', '.join(unknown)}"
+        )
+    return HistoricalPolicy(
+        name=name,
+        policy=_parse_policy(payload.get("policy"), f"{field}.policy", name),
+        outcomes={
+            key: _number(item, f"{field}.outcomes.{key}")
+            for key, item in outcomes.items()
+        },
+        metadata=_object(payload.get("metadata", {}), f"{field}.metadata"),
+    )
+
+
+def simulate_from_payload(payload: Any) -> Mapping[str, Any]:
+    """Validate a request body and run it, raising ValueError on bad input."""
+
+    payload = _object(payload, "request body")
+    policy = _parse_policy(payload.get("policy", {}), "policy", "Unnamed Policy")
+    config = _parse_config(payload.get("config", {}))
+
+    simulations = _integer(
+        payload.get("simulations", DEFAULT_SIMULATIONS), "simulations"
+    )
+    if not 1 <= simulations <= MAX_SIMULATIONS:
+        raise ValueError(f"simulations must be between 1 and {MAX_SIMULATIONS}")
+
+    seed = payload.get("seed")
+    if seed is not None:
+        seed = _integer(seed, "seed")
+
+    items = payload.get("historical", [])
+    if not isinstance(items, list):
+        raise ValueError("historical must be an array")
+    historical = [
+        _parse_episode(item, f"historical[{index}]")
+        for index, item in enumerate(items)
+    ]
+
+    result = run_monte_carlo(policy, config, simulations=simulations, seed=seed)
+    return {
+        "summary": result.summary,
+        "notes": result.notes,
+        "warnings": generate_context_warnings(policy, historical),
+        "comparisons": compare_with_history(policy, result.summary, historical),
+        "indicators": generate_pseudo_indicators(seed=seed),
+    }
 
 
 class PolicySimHandler(BaseHTTPRequestHandler):
-    def _send_json(self, payload: Mapping[str, Any], status: int = 200) -> None:
-        data = json.dumps(payload).encode("utf-8")
+    def _send_bytes(self, data: bytes, content_type: str, status: int) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_file(self, path: pathlib.Path) -> None:
-        if not path.exists() or not path.is_file():
-            self.send_error(HTTPStatus.NOT_FOUND, "Not found")
-            return
-        content = path.read_bytes()
-        self.send_response(HTTPStatus.OK)
-        if path.suffix == ".html":
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-        elif path.suffix == ".js":
-            self.send_header("Content-Type", "application/javascript; charset=utf-8")
-        elif path.suffix == ".css":
-            self.send_header("Content-Type", "text/css; charset=utf-8")
-        else:
-            self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(len(content)))
-        self.end_headers()
-        self.wfile.write(content)
+    def _send_json(self, payload: Mapping[str, Any], status: int = 200) -> None:
+        data = json.dumps(payload).encode("utf-8")
+        self._send_bytes(data, "application/json", status)
+
+    def _send_error_json(self, message: str, status: int) -> None:
+        self._send_json({"error": message}, status=status)
 
     def do_GET(self) -> None:  # noqa: N802
-        parsed = urlparse(self.path)
-        if parsed.path == "/":
-            self._send_file(WEB_DIR / "index.html")
+        asset = STATIC_ASSETS.get(urlparse(self.path).path)
+        if asset is None:
+            self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
-        if parsed.path.startswith("/static/"):
-            target = WEB_DIR / parsed.path.replace("/static/", "", 1)
-            self._send_file(target)
-            return
-        self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+        filename, content_type = asset
+        content = (WEB_DIR / filename).read_bytes()
+        self._send_bytes(content, content_type, HTTPStatus.OK)
 
     def do_POST(self) -> None:  # noqa: N802
-        parsed = urlparse(self.path)
-        if parsed.path != "/api/simulate":
+        if urlparse(self.path).path != "/api/simulate":
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
 
-        length = int(self.headers.get("Content-Length", 0))
-        raw_body = self.rfile.read(length)
         try:
-            payload = json.loads(raw_body)
-        except json.JSONDecodeError:
-            self._send_json({"error": "Invalid JSON"}, status=HTTPStatus.BAD_REQUEST)
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._send_error_json("Invalid Content-Length", HTTPStatus.BAD_REQUEST)
+            return
+        if length > MAX_BODY_BYTES:
+            self._send_error_json(
+                f"Request body exceeds {MAX_BODY_BYTES} bytes",
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            )
+            return
+        raw_body = self.rfile.read(length)
+
+        # A JSON content type forces a CORS preflight, which this server never grants.
+        if self.headers.get_content_type() != "application/json":
+            self._send_error_json(
+                "Content-Type must be application/json",
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+            )
             return
 
-        policy_payload = payload.get("policy", {})
-        config_payload = payload.get("config", {})
+        try:
+            payload = json.loads(raw_body)
+        except (ValueError, RecursionError):
+            self._send_error_json("Invalid JSON", HTTPStatus.BAD_REQUEST)
+            return
 
-        policy = PolicyInput(
-            name=policy_payload.get("name", "Unnamed Policy"),
-            tax_change=float(policy_payload.get("tax_change", 0.0)),
-            subsidy_change=float(policy_payload.get("subsidy_change", 0.0)),
-            transfer_change=float(policy_payload.get("transfer_change", 0.0)),
-            metadata=policy_payload.get("metadata", {}),
-        )
-        config = SimulationConfig(
-            baseline_gdp_growth=float(
-                config_payload.get("baseline_gdp_growth", 0.02)
-            ),
-            baseline_inflation=float(config_payload.get("baseline_inflation", 0.03)),
-            baseline_poverty_rate=float(
-                config_payload.get("baseline_poverty_rate", 0.15)
-            ),
-            fiscal_multiplier=float(config_payload.get("fiscal_multiplier", 0.9)),
-            inflation_sensitivity=float(
-                config_payload.get("inflation_sensitivity", 0.4)
-            ),
-            poverty_elasticity=float(config_payload.get("poverty_elasticity", -0.6)),
-            transfer_poverty_effect=float(
-                config_payload.get("transfer_poverty_effect", -0.3)
-            ),
-            shock_std_gdp=float(config_payload.get("shock_std_gdp", 0.01)),
-            shock_std_inflation=float(
-                config_payload.get("shock_std_inflation", 0.008)
-            ),
-            shock_correlation=float(config_payload.get("shock_correlation", 0.35)),
-        )
+        try:
+            response = simulate_from_payload(payload)
+        except ValueError as error:
+            self._send_error_json(str(error), HTTPStatus.BAD_REQUEST)
+            return
 
-        simulations = int(payload.get("simulations", 2000))
-        seed = payload.get("seed")
-
-        historical_payload = payload.get("historical", [])
-        historical = []
-        for item in historical_payload:
-            hist_policy_payload = item.get("policy", {})
-            historical_name = item.get("name", "Historical Policy")
-            historical.append(
-                HistoricalPolicy(
-                    name=historical_name,
-                    policy=PolicyInput(
-                        name=hist_policy_payload.get(
-                            "name",
-                            historical_name,
-                        ),
-                        tax_change=float(hist_policy_payload.get("tax_change", 0.0)),
-                        subsidy_change=float(
-                            hist_policy_payload.get("subsidy_change", 0.0)
-                        ),
-                        transfer_change=float(
-                            hist_policy_payload.get("transfer_change", 0.0)
-                        ),
-                        metadata=hist_policy_payload.get("metadata", {}),
-                    ),
-                    outcomes=item.get("outcomes", {}),
-                    metadata=item.get("metadata", {}),
-                )
-            )
-
-        result = run_monte_carlo(policy, config, simulations=simulations, seed=seed)
-        warnings = generate_context_warnings(policy, historical)
-        indicators = generate_pseudo_indicators(seed=seed)
-
-        self._send_json(
-            {
-                "summary": result.summary,
-                "notes": result.notes,
-                "warnings": warnings,
-                "indicators": indicators,
-            }
-        )
+        self._send_json(response)
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8000) -> None:

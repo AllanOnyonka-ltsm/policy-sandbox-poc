@@ -7,7 +7,7 @@ from .models import (
     SimulationResult,
 )
 from .simulate import run_monte_carlo
-from .meal import generate_context_warnings
+from .meal import compare_with_history, generate_context_warnings
 from .indicators import generate_pseudo_indicators
 
 __all__ = [
@@ -16,6 +16,7 @@ __all__ = [
     "SimulationConfig",
     "SimulationResult",
     "run_monte_carlo",
+    "compare_with_history",
     "generate_context_warnings",
     "generate_pseudo_indicators",
 ]

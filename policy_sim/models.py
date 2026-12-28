@@ -6,7 +6,7 @@ from typing import Dict, List, Mapping, Sequence
 
 @dataclass(frozen=True)
 class PolicyInput:
-    """Policy inputs expressed as shares of GDP or percentage points."""
+    """Policy inputs expressed as fractions of GDP (0.01 is 1 percent)."""
 
     name: str
     tax_change: float
