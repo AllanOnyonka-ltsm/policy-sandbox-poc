@@ -1,6 +1,7 @@
 const form = document.getElementById("policy-form");
 const summary = document.getElementById("summary");
 const warningsList = document.getElementById("warnings");
+const comparisonsList = document.getElementById("comparisons");
 const notesList = document.getElementById("notes");
 const indicators = document.getElementById("indicators");
 
@@ -81,34 +82,52 @@ async function runSimulation(payload) {
     body: JSON.stringify(payload),
   });
 
+  const data = await response.json();
   if (!response.ok) {
-    throw new Error("Simulation request failed");
+    throw new Error(data.error);
   }
 
-  return response.json();
+  return data;
+}
+
+function renderError(message) {
+  const paragraph = document.createElement("p");
+  paragraph.className = "error";
+  paragraph.textContent = message;
+  summary.replaceChildren(paragraph);
+  [warningsList, comparisonsList, notesList, indicators].forEach((container) => {
+    container.replaceChildren();
+  });
 }
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
 
   const formData = new FormData(form);
+  const percentToFraction = (field) => parseFloat(formData.get(field)) / 100;
+  const seed = formData.get("seed");
   const payload = {
     policy: {
       name: formData.get("name"),
-      tax_change: parseFloat(formData.get("tax_change")),
-      subsidy_change: parseFloat(formData.get("subsidy_change")),
-      transfer_change: parseFloat(formData.get("transfer_change")),
+      tax_change: percentToFraction("tax_change"),
+      subsidy_change: percentToFraction("subsidy_change"),
+      transfer_change: percentToFraction("transfer_change"),
       metadata: {
-        country: "X",
-        regime: "inflation-targeting",
-        year: "2024",
+        country: formData.get("country"),
+        regime: formData.get("regime"),
+        year: formData.get("year"),
       },
     },
-    simulations: parseInt(formData.get("simulations"), 10),
-    seed: 42,
+    simulations: Number(formData.get("simulations")),
+    seed: seed === "" ? null : Number(seed),
     historical: [
       {
-        name: "Tax Reform 2012",
+        name: "Sample episode (synthetic)",
+        policy: {
+          tax_change: -0.015,
+          subsidy_change: 0.0,
+          transfer_change: 0.001,
+        },
         outcomes: { gdp_growth: 0.028, inflation: 0.045, poverty_rate: 0.14 },
         metadata: { country: "X", regime: "fixed-peg", year: "2012" },
       },
@@ -119,10 +138,11 @@ form.addEventListener("submit", async (event) => {
     const data = await runSimulation(payload);
     renderSummary(data.summary);
     renderList(warningsList, data.warnings);
+    renderList(comparisonsList, data.comparisons);
     renderList(notesList, data.notes);
     renderIndicators(data.indicators);
   } catch (error) {
-    summary.innerHTML = `<p class="error">${error.message}</p>`;
+    renderError(error.message);
   }
 });
 
