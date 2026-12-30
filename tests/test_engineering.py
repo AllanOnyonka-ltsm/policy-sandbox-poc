@@ -58,6 +58,18 @@ class ModelTests(unittest.TestCase):
         self.assertIn("tax_change +1.00 pp", lines[0])
         self.assertIn("gdp_growth 2.00% vs 5.00%", lines[1])
 
+    def test_poverty_rate_clamped_to_valid_bounds(self):
+        policy = PolicyInput(
+            name="Large Transfer",
+            tax_change=0.0,
+            subsidy_change=0.0,
+            transfer_change=0.20,
+        )
+        result = run_monte_carlo(policy, SimulationConfig(), simulations=50, seed=7)
+        self.assertGreaterEqual(result.summary["poverty_rate"]["min"], 0.0)
+        self.assertLessEqual(result.summary["poverty_rate"]["max"], 1.0)
+        self.assertTrue(any("clamped" in note for note in result.notes))
+
 
 class ServerTests(unittest.TestCase):
     @classmethod
@@ -123,11 +135,25 @@ class ServerTests(unittest.TestCase):
             ({"historical": {}}, "historical"),
             ({"historical": [{}]}, "historical[0].policy"),
             ({"historical": [{"policy": {}, "outcomes": {"x": 1}}]}, "outcomes"),
+            ({"policy": {"transfer_change": 0.30}}, "policy.transfer_change"),
+            ({"policy": {"tax_change": -0.25}}, "policy.tax_change"),
+            ({"config": {"baseline_poverty_rate": -0.1}}, "baseline_poverty_rate"),
+            ({"config": {"baseline_poverty_rate": 1.1}}, "baseline_poverty_rate"),
         )
         for payload, field in cases:
             status, data = self.post(json.dumps(payload))
             self.assertEqual(status, 400, payload)
             self.assertIn(field, data["error"])
+
+    def test_policy_change_exceeding_cap_returns_400(self):
+        status, data = self.post(json.dumps({"policy": {"transfer_change": 0.30}}))
+        self.assertEqual(status, 400)
+        self.assertIn("policy.transfer_change", data["error"])
+
+    def test_invalid_baseline_poverty_rate_returns_400(self):
+        status, data = self.post(json.dumps({"config": {"baseline_poverty_rate": -0.1}}))
+        self.assertEqual(status, 400)
+        self.assertIn("baseline_poverty_rate", data["error"])
 
     def test_malformed_json_returns_400(self):
         for body in (b"{", b"\xff", b"[" * 50_000):

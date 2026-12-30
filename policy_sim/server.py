@@ -27,6 +27,7 @@ MAX_SIMULATIONS = 100_000
 MAX_BODY_BYTES = 64 * 1024
 # Keeps every derived value finite, so responses stay valid JSON.
 MAX_ABS_VALUE = 1e6
+MAX_POLICY_CHANGE = 0.20
 OUTCOME_METRICS = ("gdp_growth", "inflation", "poverty_rate")
 
 
@@ -60,10 +61,14 @@ def _string(value: Any, field: str) -> str:
 
 def _parse_policy(value: Any, field: str, default_name: str) -> PolicyInput:
     payload = _object(value, field)
-    changes = {
-        key: _number(payload.get(key, 0.0), f"{field}.{key}")
-        for key in ("tax_change", "subsidy_change", "transfer_change")
-    }
+    changes = {}
+    for key in ("tax_change", "subsidy_change", "transfer_change"):
+        amount = _number(payload.get(key, 0.0), f"{field}.{key}")
+        if not -MAX_POLICY_CHANGE <= amount <= MAX_POLICY_CHANGE:
+            raise ValueError(
+                f"{field}.{key} must be between -{MAX_POLICY_CHANGE:g} and {MAX_POLICY_CHANGE:g}"
+            )
+        changes[key] = amount
     return PolicyInput(
         name=_string(payload.get("name", default_name), f"{field}.name"),
         metadata=_object(payload.get("metadata", {}), f"{field}.metadata"),
@@ -84,6 +89,8 @@ def _parse_config(value: Any) -> SimulationConfig:
         raise ValueError("config shock standard deviations must not be negative")
     if not -1 <= config.shock_correlation <= 1:
         raise ValueError("config.shock_correlation must be between -1 and 1")
+    if not 0.0 <= config.baseline_poverty_rate <= 1.0:
+        raise ValueError("config.baseline_poverty_rate must be between 0 and 1")
     return config
 
 

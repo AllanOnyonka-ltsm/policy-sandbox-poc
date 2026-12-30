@@ -22,4 +22,7 @@ python -m policy_sim.server
 Then open <http://127.0.0.1:8000> in your browser.
 
 ## Disclaimer
-This demo/proof of concept uses simplified structural relationships and synthetic shocks. Outputs are illustrative and not suitable for policy decisions.
+This demo/proof of concept uses simplified structural relationships and synthetic shocks. Outputs are illustrative and not suitable for policy decisions. Intended for local educational use only; policy inputs are capped at +/-20% of GDP (`+/-0.20`) and simulated poverty rates are clamped to `[0%, 100%]`.
+
+## License
+Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)).

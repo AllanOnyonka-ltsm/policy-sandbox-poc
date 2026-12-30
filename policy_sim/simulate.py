@@ -42,11 +42,15 @@ def run_monte_carlo(
     simulations: int = 5_000,
     seed: int | None = None,
 ) -> SimulationResult:
+    if not 0.0 <= config.baseline_poverty_rate <= 1.0:
+        raise ValueError("config.baseline_poverty_rate must be between 0 and 1")
+
     rng = random.Random(seed)
 
     gdp_growth_samples: List[float] = []
     inflation_samples: List[float] = []
     poverty_samples: List[float] = []
+    poverty_clamped = False
 
     net_fiscal = policy.transfer_change + policy.subsidy_change - policy.tax_change
 
@@ -69,11 +73,14 @@ def run_monte_carlo(
             + config.inflation_sensitivity * growth_gap
             + inflation_shock
         )
-        poverty_rate = (
+        raw_poverty_rate = (
             config.baseline_poverty_rate
             + config.poverty_elasticity * growth_gap
             + config.transfer_poverty_effect * policy.transfer_change
         )
+        poverty_rate = max(0.0, min(1.0, raw_poverty_rate))
+        if poverty_rate != raw_poverty_rate:
+            poverty_clamped = True
 
         gdp_growth_samples.append(gdp_growth)
         inflation_samples.append(inflation)
@@ -89,6 +96,10 @@ def run_monte_carlo(
         "Toy structural model; results depend on explicit multipliers.",
         "Shocks are Gaussian with fixed correlation; tail risks are understated.",
     ]
+    if poverty_clamped:
+        notes.append(
+            "Poverty rate was clamped to [0%, 100%] in at least one simulation draw because linear terms exceeded valid bounds."
+        )
 
     return SimulationResult(
         samples={
